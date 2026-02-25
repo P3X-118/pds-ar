@@ -1,0 +1,52 @@
+---
+- name: Validate configuration
+  ansible.builtin.assert:
+    that:
+      - pds_enabled | bool
+      - pds_hostname | length > 0
+    fail_msg: "pds_enabled must be true and pds_hostname must be defined"
+
+- name: Create PDS base directory
+  ansible.builtin.file:
+    path: "{{ pds_base_path }}"
+    state: directory
+    owner: "{{ pds_uid }}"
+    group: "{{ pds_gid }}"
+    mode: "0755"
+
+- name: Create PDS data directory
+  ansible.builtin.file:
+    path: "{{ pds_base_path }}/data"
+    state: directory
+    owner: "{{ pds_uid }}"
+    group: "{{ pds_gid }}"
+    mode: "0755"
+
+- name: Install PDS environment file
+  ansible.builtin.template:
+    src: pds.env.j2
+    dest: "{{ pds_base_path }}/pds.env"
+    owner: "{{ pds_uid }}"
+    group: "{{ pds_gid }}"
+    mode: "0600"
+  notify: restart pds
+
+- name: Install PDS systemd service
+  ansible.builtin.template:
+    src: pds.service.j2
+    dest: "/etc/systemd/system/{{ pds_identifier }}.service"
+    mode: "0644"
+  notify: restart pds
+
+- name: Ensure PDS container network exists
+  community.docker.docker_network:
+    name: "{{ pds_container_network }}"
+    driver: bridge
+    state: present
+  when: pds_container_additional_networks | length == 0
+
+- name: Start PDS service
+  ansible.builtin.service:
+    name: "{{ pds_identifier }}"
+    state: started
+    enabled: true
