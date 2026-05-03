@@ -1,39 +1,97 @@
 ---
 # PDS Ansible Role Defaults
+#
+# PDS is upstream's @atproto/pds packaged in ghcr.io/bluesky-social/pds.
+# This role consumes that image directly — we don't republish it to
+# legitservices/* on Docker Hub. Pin to a specific upstream tag matching
+# what `apps/pds/service/package.json` ships in this fork.
 
 pds_enabled: false
 
 pds_identifier: "{{ service_id_prefix }}pds"
 
 pds_base_path: "{{ sgc_playbook_base_path }}/{{ service_directory_prefix }}pds"
+pds_data_path: "{{ pds_base_path }}/data"
 
 pds_uid: "{{ sgc_playbook_uid }}"
-pds_gid: "{{ sgc_playbook_uid }}"
+pds_gid: "{{ sgc_playbook_gid }}"
 
-# Docker image
-pds_container_image: "ghcr.io/bluesky-social/pds:latest"
+# Container image — upstream's, pinned to the @atproto/pds version in this
+# fork's service/package.json.
+pds_container_image: "ghcr.io/bluesky-social/pds:0.4.219"
 pds_container_image_self_build: false
 
 # Network
 pds_container_network: "{{ pds_identifier }}"
-
-# Additional networks (for Traefik)
 pds_container_additional_networks: []
 
-# Traefik configuration
-pds_container_labels_traefik_enabled: true
+pds_container_additional_networks_auto: |
+  {{
+    ([revproxy_service_networks] if revproxy_service_networks else [])
+  }}
+
+# Traefik labels — explicit. The service listens on PDS_PORT inside the
+# container.
+pds_container_labels_traefik_enabled: "{{ traefik_labels_enabled | default(true) }}"
 pds_container_labels_traefik_docker_network: "{{ revproxy_service_networks }}"
+# role-specific:traefik
 pds_container_labels_traefik_entrypoints: "{{ traefik_entrypoint_primary }}"
 pds_container_labels_traefik_tls_certResolver: "{{ traefik_certResolver_primary }}"
+pds_container_labels_traefik_rule: "Host(`{{ pds_hostname }}`)"
+# /role-specific:traefik
+pds_container_labels_traefik_additional_labels: []
 
-# PDS Configuration
+# PDS configuration
 pds_hostname: ""
+pds_port: 3000
 
-# Environment variables
-pds_environment_variables: |
-  PDS_HOSTNAME={{ pds_hostname }}
-  PDS_PORT=3000
+# Admin password salt
+#
+# Two operating modes:
+#   - shared (lower cost tier, default): every PDS deployment under this
+#     sgc_pgsk shares the same admin password. Salt = `pds.admin`.
+#   - non-shared (higher cost tier): each PDS instance gets its own admin
+#     password by suffixing the salt with the instance name. Set
+#     pds_admin_password_salt: "pds.admin.<instance>" in inventory.
+#
+# Whatever value lands here MUST also be referenced by the corresponding
+# pds-pro-ar instance entry's admin_password derivation, or PDS-Pro's
+# `goat pds admin` calls will fail with auth errors.
+pds_admin_password_salt: "pds.admin"
+pds_admin_password: "{{ '%s' | format(sgc_pgsk) | password_hash('sha512', pds_admin_password_salt, rounds=655555) | to_uuid }}"
+
+# JWT secret — derived; rotation logs all sessions out.
+pds_jwt_secret: "{{ '%s' | format(sgc_pgsk) | password_hash('sha512', 'pds.jwt', rounds=655555) | to_uuid | replace('-', '') }}"
+
+# PLC rotation key — ASYMMETRIC ECDSA secp256k1 key. CANNOT be derived
+# from sgc_pgsk; must be generated once per instance and persisted under
+# pds_data_path. The role's tasks generate this on first install and
+# re-read it on subsequent runs.
+pds_plc_rotation_key_file: "{{ pds_data_path }}/plc-rotation-key.hex"
+
+# Federation / PLC / appview / report / crawlers — match installer.sh defaults.
+pds_did_plc_url: "https://plc.directory"
+pds_bsky_app_view_url: "https://api.bsky.app"
+pds_bsky_app_view_did: "did:web:api.bsky.app"
+pds_report_service_url: "https://mod.bsky.app"
+pds_report_service_did: "did:plc:ar7c4by46qjdydhdevvrndac"
+pds_crawlers: "https://bsky.network"
+
+# Operational toggles (installer.sh defaults).
+pds_blob_upload_limit: 104857600
+pds_log_enabled: true
+pds_rate_limits_enabled: true
+pds_invite_required: true
+
+# Extra env-file lines for site-specific overrides — each entry is a raw
+# `KEY=value` string appended verbatim to pds.env after the canonical set.
+pds_environment_extra: []
 
 # Systemd
-pds_systemd_required_services_list: "{{ [devture_systemd_docker_base_docker_service_name] if devture_systemd_docker_base_docker_service_name else [] }}"
+pds_systemd_required_services_list: "{{ [sysd_docker_service] if sysd_docker_service else [] }}"
 pds_systemd_wanted_services_list: []
+pds_systemd_required_services_list_auto: "{{ [] }}"
+pds_systemd_wanted_services_list_auto: |
+  {{
+    ([(exim_relay_identifier | default('sgc-exim-relay')) ~ '.service'] if exim_relay_enabled | default(false) else [])
+  }}

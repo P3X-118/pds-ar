@@ -4,23 +4,57 @@
     that:
       - pds_enabled | bool
       - pds_hostname | length > 0
-    fail_msg: "pds_enabled must be true and pds_hostname must be defined"
+    fail_msg: "pds_enabled must be true and pds_hostname must be set"
 
-- name: Create PDS base directory
+- name: Create PDS directories
   ansible.builtin.file:
-    path: "{{ pds_base_path }}"
+    path: "{{ item.path }}"
     state: directory
     owner: "{{ pds_uid }}"
     group: "{{ pds_gid }}"
-    mode: "0755"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ pds_base_path }}", mode: "0755" }
+    - { path: "{{ pds_data_path }}", mode: "0700" }
 
-- name: Create PDS data directory
-  ansible.builtin.file:
-    path: "{{ pds_base_path }}/data"
-    state: directory
+- name: Check whether the PLC rotation key already exists
+  ansible.builtin.stat:
+    path: "{{ pds_plc_rotation_key_file }}"
+  register: pds_plc_key_stat
+
+# Generate a fresh secp256k1 key on first install. Once this file exists
+# we never regenerate it — rotating the PLC key has did:plc-level
+# consequences and must be a deliberate operator action.
+- name: Generate PLC rotation key (first install only)
+  ansible.builtin.shell: >-
+    set -o pipefail &&
+    openssl ecparam -name secp256k1 -genkey -noout -outform DER
+    | tail -c +8 | head -c 32 | xxd -p -c 32
+  args:
+    executable: /bin/bash
+    creates: "{{ pds_plc_rotation_key_file }}"
+  register: pds_plc_keygen
+  when: not pds_plc_key_stat.stat.exists
+  changed_when: pds_plc_keygen.stdout is defined and pds_plc_keygen.stdout | length > 0
+
+- name: Persist the generated PLC rotation key
+  ansible.builtin.copy:
+    dest: "{{ pds_plc_rotation_key_file }}"
+    content: "{{ pds_plc_keygen.stdout }}"
     owner: "{{ pds_uid }}"
     group: "{{ pds_gid }}"
-    mode: "0755"
+    mode: "0600"
+  when: not pds_plc_key_stat.stat.exists and pds_plc_keygen.stdout is defined
+
+- name: Read the PLC rotation key
+  ansible.builtin.slurp:
+    src: "{{ pds_plc_rotation_key_file }}"
+  register: pds_plc_key_slurp
+
+- name: Set PLC rotation key fact
+  ansible.builtin.set_fact:
+    pds_plc_rotation_key: "{{ pds_plc_key_slurp.content | b64decode | trim }}"
+  no_log: true
 
 - name: Install PDS environment file
   ansible.builtin.template:
@@ -38,12 +72,22 @@
     mode: "0644"
   notify: restart pds
 
+- name: Pull PDS container image
+  community.docker.docker_image:
+    name: "{{ pds_container_image }}"
+    source: pull
+    force_source: true
+  when: not (pds_container_image_self_build | bool)
+
 - name: Ensure PDS container network exists
   community.docker.docker_network:
     name: "{{ pds_container_network }}"
     driver: bridge
     state: present
-  when: pds_container_additional_networks | length == 0
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
 
 - name: Start PDS service
   ansible.builtin.service:

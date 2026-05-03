@@ -1,26 +1,24 @@
-{#
-  SPDX-FileCopyrightText: 2024 P3X-118
-
-  SPDX-License-Identifier: AGPL-3.0-or-later
+{# SPDX-FileCopyrightText: 2026 P3X-118
+   SPDX-License-Identifier: AGPL-3.0-or-later
 #}
 
 [Unit]
 Description=PDS ({{ pds_identifier }})
-{% for service in pds_systemd_required_services_list %}
+{% for service in (pds_systemd_required_services_list + (pds_systemd_required_services_list_auto | from_yaml if pds_systemd_required_services_list_auto is string else pds_systemd_required_services_list_auto)) %}
 Requires={{ service }}
 After={{ service }}
 {% endfor %}
-{% for service in pds_systemd_wanted_services_list %}
+{% for service in (pds_systemd_wanted_services_list + (pds_systemd_wanted_services_list_auto | from_yaml if pds_systemd_wanted_services_list_auto is string else pds_systemd_wanted_services_list_auto)) %}
 Wants={{ service }}
 {% endfor %}
 
 [Service]
 Type=simple
-Environment="HOME={{ devture_systemd_docker_base_systemd_unit_home_path }}"
-ExecStartPre=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} stop -t {{ pds_container_stop_grace_time_seconds | default(30) }} {{ pds_identifier }} 2>/dev/null || true'
-ExecStartPre=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} rm {{ pds_identifier }} 2>/dev/null || true'
+Environment="HOME={{ sysd_docker_unit_home_path }}"
+ExecStartPre=-{{ sysd_docker_host_sh }} -c '{{ sysd_docker_host_command }} stop -t {{ pds_container_stop_grace_time_seconds | default(30) }} {{ pds_identifier }} 2>/dev/null || true'
+ExecStartPre=-{{ sysd_docker_host_sh }} -c '{{ sysd_docker_host_command }} rm {{ pds_identifier }} 2>/dev/null || true'
 
-ExecStartPre={{ devture_systemd_docker_base_host_command_docker }} create \
+ExecStartPre={{ sysd_docker_host_command }} create \
       --rm \
       --name={{ pds_identifier }} \
       --log-driver=none \
@@ -28,28 +26,33 @@ ExecStartPre={{ devture_systemd_docker_base_host_command_docker }} create \
       --cap-drop=ALL \
       --read-only \
       --tmpfs=/tmp:rw,noexec,nosuid,size=100m \
+      --env-file={{ pds_base_path }}/pds.env \
       --network={{ pds_container_network }} \
-      {% for network in pds_container_additional_networks %}
-      --network={{ network }} \
-      {% endfor %}
+      {% set additional_networks = (pds_container_additional_networks_auto | from_yaml if pds_container_additional_networks_auto is string else pds_container_additional_networks_auto) %}
       {% if pds_container_labels_traefik_enabled | bool %}
-      {% for label in pds_container_labels_traefik %}
-      --label {{ label }} \
+      --label "traefik.enable=true" \
+      --label "traefik.docker.network={{ pds_container_labels_traefik_docker_network }}" \
+      --label "traefik.http.routers.{{ pds_identifier }}.rule={{ pds_container_labels_traefik_rule }}" \
+      --label "traefik.http.routers.{{ pds_identifier }}.entrypoints={{ pds_container_labels_traefik_entrypoints }}" \
+      --label "traefik.http.routers.{{ pds_identifier }}.tls.certResolver={{ pds_container_labels_traefik_tls_certResolver }}" \
+      --label "traefik.http.services.{{ pds_identifier }}.loadbalancer.server.port={{ pds_port }}" \
+      {% for label in pds_container_labels_traefik_additional_labels %}
+      --label "{{ label }}" \
       {% endfor %}
       {% endif %}
-      --mount type=bind,src={{ pds_base_path }}/pds.env,dst=/pds/pds.env,ro \
-      --mount type=bind,src={{ pds_base_path }}/data,dst=/pds \
+      --mount type=bind,src={{ pds_data_path }},dst=/pds \
       {{ pds_container_image }} \
       node --enable-source-maps index.js
 
-{% for network in pds_container_additional_networks %}
-ExecStartPre={{ devture_systemd_docker_base_host_command_docker }} network connect {{ network }} {{ pds_identifier }}
+{% set additional_networks = (pds_container_additional_networks_auto | from_yaml if pds_container_additional_networks_auto is string else pds_container_additional_networks_auto) %}
+{% for network in (pds_container_additional_networks + additional_networks) %}
+ExecStartPre={{ sysd_docker_host_command }} network connect {{ network }} {{ pds_identifier }}
 {% endfor %}
 
-ExecStart={{ devture_systemd_docker_base_host_command_docker }} start --attach {{ pds_identifier }}
+ExecStart={{ sysd_docker_host_command }} start --attach {{ pds_identifier }}
 
-ExecStop=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} stop -t {{ pds_container_stop_grace_time_seconds | default(30) }} {{ pds_identifier }} 2>/dev/null || true'
-ExecStop=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} rm {{ pds_identifier }} 2>/dev/null || true'
+ExecStop=-{{ sysd_docker_host_sh }} -c '{{ sysd_docker_host_command }} stop -t {{ pds_container_stop_grace_time_seconds | default(30) }} {{ pds_identifier }} 2>/dev/null || true'
+ExecStop=-{{ sysd_docker_host_sh }} -c '{{ sysd_docker_host_command }} rm {{ pds_identifier }} 2>/dev/null || true'
 
 Restart=always
 RestartSec=30
